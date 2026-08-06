@@ -1,0 +1,36 @@
+# Python / virtualenv
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.log
+*.sqlite3
+*.db
+.ipynb_checkpoints/
+
+# Environment variables
+.env
+.env.*
+*.env
+
+# System files
+.DS_Store
+Thumbs.db
+
+# Node / frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.next/
+frontend/.nuxt/
+
+# IDE / editors
+.vscode/
+.idea/
+*.code-workspace
+
+# Misc
+*.swp
+*.swo
+venv_backup.tar.gz
+backups/

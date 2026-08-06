@@ -1,0 +1,1 @@
+timestamp,symbol,timeframe,event,entry_price,exit_price,stop_loss,take_profit,trailing_sl,position_size,risk_pct,rr_target,pnl,pnl_pct,reason

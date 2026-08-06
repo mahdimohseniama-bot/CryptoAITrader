@@ -1,0 +1,396 @@
+import csv
+from collections import deque
+
+CONFIG = {
+    "DATA_FILE": "data/BTCUSDT_5m.csv",
+
+    "INITIAL_CAPITAL": 10000.0,
+    "BASE_RISK": 0.022,
+    "LEVERAGE": 1,
+
+    "EMA_FAST": 9,
+    "EMA_SLOW": 21,
+    "EMA_TREND": 200,
+
+    "RSI_PERIOD": 14,
+    "MACD_FAST": 12,
+    "MACD_SLOW": 26,
+    "MACD_SIGNAL": 9,
+    "ATR_PERIOD": 14,
+    "ADX_PERIOD": 14,
+
+    "MIN_SCORE_BASE": 50,
+    "SCORE_LOOKBACK": 25,
+
+    "RR_FINAL": 2.6,
+
+    "SL_ATR_MULT": 1.4,
+    "TP1_ATR_MULT": 0.9,
+    "TRAIL_ATR_MULT": 1.1,
+    "BREAKEVEN_AFTER_TP1": True,
+    "TIME_STOP_BARS": 70,
+
+    "ATR_PCT_MIN": 0.0012,
+    "ATR_PCT_MAX": 0.028,
+
+    "FEE_RATE": 0.0004,
+    "SLIPPAGE": 0.0003,
+
+    "WITHDRAW_PROFIT_AFTER": 0.006,
+    "MAX_DRAWDOWN_STOP": 0.07,
+
+    "COOLDOWN_BASE": 6,          # کمتر شد
+    "COOLDOWN_MAX": 18,
+
+    "DEBUG": True
+}
+
+class IndicatorEngine:
+    @staticmethod
+    def ema(data, period):
+        ema = []
+        k = 2 / (period + 1)
+        for i, price in enumerate(data):
+            if i < period - 1:
+                ema.append(None)
+            elif i == period - 1:
+                ema.append(sum(data[:period]) / period)
+            else:
+                ema.append((price - ema[-1]) * k + ema[-1])
+        return ema
+
+    @staticmethod
+    def rsi(data, period):
+        rsi = [50.0] * len(data)
+        if len(data) > period:
+            deltas = [data[i] - data[i-1] for i in range(1, len(data))]
+            gains = [max(d, 0) for d in deltas]
+            losses = [max(-d, 0) for d in deltas]
+            avg_gain = sum(gains[:period]) / period
+            avg_loss = sum(losses[:period]) / period
+            for i in range(period, len(data)):
+                delta = data[i] - data[i-1]
+                gain = max(delta, 0)
+                loss = max(-delta, 0)
+                avg_gain = (avg_gain * (period - 1) + gain) / period
+                avg_loss = (avg_loss * (period - 1) + loss) / period
+                rs = avg_gain / avg_loss if avg_loss != 0 else 0
+                rsi[i] = 100 - (100 / (1 + rs))
+        return rsi
+
+    @staticmethod
+    def atr(highs, lows, closes, period):
+        tr = [0.0] * len(closes)
+        for i in range(1, len(closes)):
+            tr[i] = max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1]))
+        atr = [0.0] * len(closes)
+        if len(closes) > period:
+            atr[period] = sum(tr[1:period+1]) / period
+            for i in range(period + 1, len(closes)):
+                atr[i] = (atr[i-1] * (period - 1) + tr[i]) / period
+        return atr
+
+    @staticmethod
+    def macd(closes, fast, slow, signal):
+        ema_fast = IndicatorEngine.ema(closes, fast)
+        ema_slow = IndicatorEngine.ema(closes, slow)
+        macd_line, signal_line, hist = [], [], []
+        for i in range(len(closes)):
+            if ema_fast[i] is None or ema_slow[i] is None:
+                macd_line.append(None)
+                signal_line.append(None)
+                hist.append(None)
+            else:
+                m_val = ema_fast[i] - ema_slow[i]
+                macd_line.append(m_val)
+                valid = [x for x in macd_line if x is not None]
+                if len(valid) >= signal:
+                    if len(valid) == signal:
+                        s_val = sum(valid) / signal
+                    else:
+                        prev_s = signal_line[i-1] if signal_line[i-1] is not None else sum(valid[:signal])/signal
+                        s_val = (m_val - prev_s) * (2/(signal+1)) + prev_s
+                    signal_line.append(s_val)
+                    hist.append(m_val - s_val)
+                else:
+                    signal_line.append(None)
+                    hist.append(None)
+        return macd_line, signal_line, hist
+
+    @staticmethod
+    def adx(highs, lows, closes, period):
+        tr_list = [0.0] * len(closes)
+        plus_dm = [0.0] * len(closes)
+        minus_dm = [0.0] * len(closes)
+
+        for i in range(1, len(closes)):
+            up_move = highs[i] - highs[i-1]
+            down_move = lows[i-1] - lows[i]
+            tr_list[i] = max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1]))
+            plus_dm[i] = up_move if up_move > down_move and up_move > 0 else 0.0
+            minus_dm[i] = down_move if down_move > up_move and down_move > 0 else 0.0
+
+        atr = [0.0] * len(closes)
+        plus_di = [0.0] * len(closes)
+        minus_di = [0.0] * len(closes)
+        adx = [0.0] * len(closes)
+
+        if len(closes) <= period:
+            return adx
+
+        atr[period] = sum(tr_list[1:period+1]) / period
+        plus_dm_smoothed = sum(plus_dm[1:period+1]) / period
+        minus_dm_smoothed = sum(minus_dm[1:period+1]) / period
+
+        for i in range(period+1, len(closes)):
+            atr[i] = (atr[i-1] * (period - 1) + tr_list[i]) / period
+            plus_dm_smoothed = (plus_dm_smoothed * (period - 1) + plus_dm[i]) / period
+            minus_dm_smoothed = (minus_dm_smoothed * (period - 1) + minus_dm[i]) / period
+
+            if atr[i] != 0:
+                plus_di[i] = (plus_dm_smoothed / atr[i]) * 100
+                minus_di[i] = (minus_dm_smoothed / atr[i]) * 100
+
+            sum_di = plus_di[i] + minus_di[i]
+            dx = abs(plus_di[i] - minus_di[i]) / sum_di * 100 if sum_di != 0 else 0
+            if i == period + 1:
+                adx[i] = dx
+            else:
+                adx[i] = ((adx[i-1] * (period - 1)) + dx) / period
+        return adx
+
+def score_signal(price, ema_fast, ema_slow, ema_trend, rsi, macd_hist, ema_slope_short, ema_slope_long, adx_val):
+    score = 0
+    if price > ema_fast: score += 12
+    if ema_fast and ema_slow and ema_fast > ema_slow: score += 14
+    if ema_trend and price > ema_trend: score += 12
+    if 49 <= rsi <= 72: score += 12
+    if macd_hist is not None and macd_hist > 0: score += 14
+    if ema_slope_short is not None and ema_slope_short > 0: score += 12
+    if ema_slope_long is not None and ema_slope_long > 0: score += 8
+    if adx_val is not None and adx_val >= 16: score += 10
+    return score
+
+def run_backtest():
+    rows = list(csv.DictReader(open(CONFIG["DATA_FILE"])))
+    if not rows:
+        print("No data")
+        return
+
+    closes = [float(r['close']) for r in rows]
+    highs  = [float(r['high']) for r in rows]
+    lows   = [float(r['low']) for r in rows]
+
+    eng = IndicatorEngine()
+    ema_fast = eng.ema(closes, CONFIG["EMA_FAST"])
+    ema_slow = eng.ema(closes, CONFIG["EMA_SLOW"])
+    ema_trend = eng.ema(closes, CONFIG["EMA_TREND"])
+    rsi = eng.rsi(closes, CONFIG["RSI_PERIOD"])
+    atr = eng.atr(highs, lows, closes, CONFIG["ATR_PERIOD"])
+    _, _, macd_hist = eng.macd(closes, CONFIG["MACD_FAST"], CONFIG["MACD_SLOW"], CONFIG["MACD_SIGNAL"])
+    adx = eng.adx(highs, lows, closes, CONFIG["ADX_PERIOD"])
+
+    principal = CONFIG["INITIAL_CAPITAL"]
+    vault = 0.0
+    equity = principal
+    position = None
+    wins = losses = 0
+    trade_results = []
+    cooldown_until = -1
+    score_window = deque(maxlen=CONFIG["SCORE_LOOKBACK"])
+
+    rejected_none = rejected_atr = rejected_vol = rejected_adx = rejected_cooldown = 0
+    signals = 0
+
+    for i in range(30, len(closes)):
+        price = closes[i]
+
+        if equity < principal * (1 - CONFIG["MAX_DRAWDOWN_STOP"]):
+            if CONFIG["DEBUG"]:
+                print(f"[STOP] Max drawdown at {i}")
+            break
+
+        if i < cooldown_until:
+            rejected_cooldown += 1
+            continue
+
+        if position:
+            high = highs[i]
+            low = lows[i]
+
+            if atr[i] > 0:
+                new_trail = price - atr[i] * CONFIG["TRAIL_ATR_MULT"]
+                if new_trail > position['sl']:
+                    position['sl'] = new_trail
+
+            if CONFIG["BREAKEVEN_AFTER_TP1"] and position['partial_done'] and position['sl'] < position['entry']:
+                position['sl'] = position['entry']
+
+            # early exit اگر مومنتوم برعکس شد
+            if macd_hist[i] is not None and macd_hist[i] < 0 and rsi[i] < 45:
+                exit_price = price * (1 - CONFIG["SLIPPAGE"])
+                qty = position['qty']
+                pnl = (exit_price - position['entry']) * qty
+                fee = (position['entry'] + exit_price) * qty * CONFIG["FEE_RATE"]
+                pnl -= fee
+                equity += pnl
+                losses += 1
+                trade_results.append(pnl)
+                cooldown_until = i + CONFIG["COOLDOWN_BASE"]
+                position = None
+                continue
+
+            if not position['partial_done'] and high >= position['tp1']:
+                exit_price = position['tp1'] * (1 - CONFIG["SLIPPAGE"])
+                qty = position['qty'] * 0.4
+                pnl = (exit_price - position['entry']) * qty
+                fee = (position['entry'] + exit_price) * qty * CONFIG["FEE_RATE"]
+                pnl -= fee
+                equity += pnl
+                position['qty'] *= 0.6
+                position['partial_done'] = True
+
+            if high >= position['tp2'] or low <= position['sl']:
+                exit_price = (position['tp2'] if high >= position['tp2'] else position['sl']) * (1 - CONFIG["SLIPPAGE"])
+                qty = position['qty']
+                pnl = (exit_price - position['entry']) * qty
+                fee = (position['entry'] + exit_price) * qty * CONFIG["FEE_RATE"]
+                pnl -= fee
+                equity += pnl
+                wins += 1 if pnl >= 0 else 0
+                losses += 1 if pnl < 0 else 0
+                trade_results.append(pnl)
+                if pnl < 0:
+                    cooldown_until = i + CONFIG["COOLDOWN_BASE"]
+                position = None
+
+            elif i - position['entry_index'] >= CONFIG["TIME_STOP_BARS"]:
+                exit_price = price * (1 - CONFIG["SLIPPAGE"])
+                qty = position['qty']
+                pnl = (exit_price - position['entry']) * qty
+                fee = (position['entry'] + exit_price) * qty * CONFIG["FEE_RATE"]
+                pnl -= fee
+                equity += pnl
+                wins += 1 if pnl >= 0 else 0
+                losses += 1 if pnl < 0 else 0
+                trade_results.append(pnl)
+                if pnl < 0:
+                    cooldown_until = i + CONFIG["COOLDOWN_BASE"]
+                position = None
+
+        else:
+            if ema_fast[i] is None or ema_slow[i] is None or macd_hist[i] is None:
+                rejected_none += 1
+                continue
+            if atr[i] == 0:
+                rejected_atr += 1
+                continue
+
+            atr_pct = atr[i] / price
+            if atr_pct < CONFIG["ATR_PCT_MIN"] or atr_pct > CONFIG["ATR_PCT_MAX"]:
+                rejected_vol += 1
+                continue
+
+            adx_val = adx[i] if i < len(adx) else None
+            if adx_val is None or adx_val < 15:
+                rejected_adx += 1
+                continue
+
+            ema_slope_short = ema_fast[i] - ema_fast[i-3] if i >= 3 and ema_fast[i-3] is not None else None
+            ema_slope_long = ema_slow[i] - ema_slow[i-6] if i >= 6 and ema_slow[i-6] is not None else None
+
+            score = score_signal(
+                price,
+                ema_fast[i],
+                ema_slow[i],
+                ema_trend[i],
+                rsi[i],
+                macd_hist[i],
+                ema_slope_short,
+                ema_slope_long,
+                adx_val
+            )
+            score_window.append(score)
+
+            dynamic_min = CONFIG["MIN_SCORE_BASE"]
+            if len(score_window) >= CONFIG["SCORE_LOOKBACK"]:
+                avg_score = sum(score_window) / len(score_window)
+                dynamic_min = max(CONFIG["MIN_SCORE_BASE"] - 4, min(CONFIG["MIN_SCORE_BASE"] + 4, avg_score - 1))
+
+            if score >= dynamic_min:
+                sl_dist = atr[i] * CONFIG["SL_ATR_MULT"]
+                tp1_dist = atr[i] * CONFIG["TP1_ATR_MULT"]
+                tp2_dist = sl_dist * CONFIG["RR_FINAL"]
+
+                risk = CONFIG["BASE_RISK"]
+                if len(trade_results) >= 3:
+                    last3 = trade_results[-3:]
+                    losses_recent = sum(1 for x in last3 if x < 0)
+                    if losses_recent >= 2:
+                        risk *= 0.8
+
+                risk = min(max(risk, 0.012), 0.045)
+
+                sl = price - sl_dist
+                tp1 = price + tp1_dist
+                tp2 = price + tp2_dist
+
+                risk_amt = equity * risk
+                qty = risk_amt / sl_dist
+
+                entry_price = price * (1 + CONFIG["SLIPPAGE"])
+                position = {
+                    "entry": entry_price,
+                    "sl": sl,
+                    "tp1": tp1,
+                    "tp2": tp2,
+                    "qty": qty,
+                    "entry_index": i,
+                    "partial_done": False
+                }
+                signals += 1
+
+        if equity > principal * (1 + CONFIG["WITHDRAW_PROFIT_AFTER"]):
+            withdraw = equity - principal
+            vault += withdraw
+            equity = principal
+
+    if position:
+        exit_price = closes[-1] * (1 - CONFIG["SLIPPAGE"])
+        qty = position['qty']
+        pnl = (exit_price - position['entry']) * qty
+        fee = (position['entry'] + exit_price) * qty * CONFIG["FEE_RATE"]
+        pnl -= fee
+        equity += pnl
+        wins += 1 if pnl >= 0 else 0
+        losses += 1 if pnl < 0 else 0
+        trade_results.append(pnl)
+
+    net = (equity + vault) - CONFIG["INITIAL_CAPITAL"]
+    total_trades = wins + losses
+    win_rate = wins / total_trades * 100 if total_trades else 0
+
+    print("\n==== RESULT ====")
+    print(f"Final Principal: {equity:.2f}")
+    print(f"Vault (Withdrawn Profit): {vault:.2f}")
+    print(f"Total Equity: {equity + vault:.2f}")
+    print(f"Net Profit: {net:.2f}")
+    print(f"Trades: {total_trades} | Wins: {wins} | Losses: {losses}")
+    print(f"Win Rate: {win_rate:.2f}%")
+
+    if CONFIG["DEBUG"]:
+        print("\n==== DEBUG ====")
+        print(f"Rejected (None indicators): {rejected_none}")
+        print(f"Rejected (ATR=0): {rejected_atr}")
+        print(f"Rejected (Volatility filter): {rejected_vol}")
+        print(f"Rejected (ADX filter): {rejected_adx}")
+        print(f"Rejected (Cooldown active): {rejected_cooldown}")
+        if score_window:
+            print(f"Score Avg (window): {sum(score_window)/len(score_window):.2f}")
+            print(f"Score Max: {max(score_window)}")
+            print(f"Score Min: {min(score_window)}")
+        print(f"Signals Passed: {signals}")
+
+if __name__ == "__main__":
+    run_backtest()
+
