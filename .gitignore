@@ -1,36 +1,49 @@
-# Python / virtualenv
-venv/
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 *.pyo
 *.pyd
-*.log
-*.sqlite3
-*.db
-.ipynb_checkpoints/
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
 
-# Environment variables
+# Virtual env / backups
+venv_backup.tar.gz
+*.tar.gz
+backups/
+
+# Logs
+logs/
+*.log
+
+# Databases / data exports
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+
+# Secrets / config
 .env
 .env.*
-*.env
+*.key
+*.pem
 
-# System files
+# OS / editor
 .DS_Store
 Thumbs.db
-
-# Node / frontend
-frontend/node_modules/
-frontend/dist/
-frontend/.next/
-frontend/.nuxt/
-
-# IDE / editors
 .vscode/
 .idea/
-*.code-workspace
 
-# Misc
-*.swp
-*.swo
-venv_backup.tar.gz
-backups/
+# Build / temp
+build/
+dist/
+tmp/
+temp/
+*.tmp
+
+# Android / Termux leftovers
+*.apk
+
