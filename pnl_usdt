@@ -1,0 +1,55 @@
+from binance.exceptions import BinanceAPIException
+import logging
+
+logger = logging.getLogger(__name__)
+
+def place_order(client, symbol, side, paper_trade, order_amount_usdt):
+    """
+    برمی‌گرداند: (success, pnl_usdt)
+    - در PAPER_TRADE فقط لاگ می‌زنیم، PnL فعلاً 0 است.
+    - در حالت واقعی باید قبل/بعد از معامله PnL محاسبه شود (بعداً کامل‌ترش می‌کنیم).
+    """
+    try:
+        if paper_trade:
+            logger.info(
+                f"=== [PAPER TRADER] Simulated {side} order for {symbol} | "
+                f"Amount: {order_amount_usdt} USDT ==="
+            )
+            pnl_usdt = 0.0
+            return True, pnl_usdt
+
+        # --- حالت واقعی (بسیار ساده) ---
+        # قیمت فعلی
+        ticker = client.get_symbol_ticker(symbol=symbol)
+        price = float(ticker['price'])
+
+        # محاسبه مقدار بر اساس USDT
+        quantity = round(order_amount_usdt / price, 6)
+
+        if side == 'BUY':
+            order = client.create_order(
+                symbol=symbol,
+                side='BUY',
+                type='MARKET',
+                quantity=quantity
+            )
+        else:
+            order = client.create_order(
+                symbol=symbol,
+                side='SELL',
+                type='MARKET',
+                quantity=quantity
+            )
+
+        logger.info(f"[REAL ORDER] {side} {symbol} | qty={quantity} | price≈{price}")
+
+        # فعلاً PnL دقیق حساب نمی‌کنیم، بعداً از داده‌های بیشتر استفاده می‌کنیم
+        pnl_usdt = 0.0
+        return True, pnl_usdt
+
+    except BinanceAPIException as e:
+        logger.error(f"Binance API error: {e}")
+    except Exception as e:
+        logger.error(f"Error in place_order: {e}")
+
+    return False, 0.0
